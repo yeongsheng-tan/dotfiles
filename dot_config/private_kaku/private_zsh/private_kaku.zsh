@@ -350,7 +350,11 @@ alias egrep='grep -E --color=auto'
 alias fgrep='grep -F --color=auto'
 
 # Common Git Aliases (The Essentials)
-alias g='git'
+# Only alias 'g' to 'git' when 'g' is not already an installed command, function, or alias
+# (e.g. the Go version manager 'g').
+if ! (( $+commands[g] || $+functions[g] || $+aliases[g] )); then
+    alias g='git'
+fi
 alias ga='git add'
 alias gaa='git add --all'
 alias gb='git branch'
@@ -573,7 +577,26 @@ fi
 if ! (( ${+functions[_zsh_highlight]} )) && [[ -f "$KAKU_ZSH_DIR/plugins/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh" ]]; then
     # Defer loading until first prompt display
     fast_syntax_highlighting_defer() {
-        source "$KAKU_ZSH_DIR/plugins/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh"
+        # On its first load the plugin fetches share/free_theme.zsh from
+        # GitHub's master branch with a curl that has no timeout, to source
+        # it later as its secondary theme. Where raw.githubusercontent.com
+        # is unreachable, the first shell hung for minutes and ran nothing
+        # typed into it. Put the bundled copy of that file where the plugin
+        # looks, resolving its work directory the way it does, so it never
+        # goes to the network.
+        local kaku_fsh_plugin="$KAKU_ZSH_DIR/plugins/fast-syntax-highlighting"
+        local kaku_fsh_work="${FAST_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/fast-syntax-highlighting}"
+        kaku_fsh_work="${~kaku_fsh_work}"
+        if [[ ! -w "$kaku_fsh_work" ]]; then
+            kaku_fsh_work="${XDG_CACHE_HOME:-$HOME/.cache}/fsh"
+            command mkdir -p "$kaku_fsh_work" 2>/dev/null
+        fi
+        if [[ ! -e "$kaku_fsh_work/secondary_theme.zsh" ]]; then
+            command cp "$kaku_fsh_plugin/share/free_theme.zsh" "$kaku_fsh_work/secondary_theme.zsh" 2>/dev/null \
+                || : > "$kaku_fsh_work/secondary_theme.zsh"
+        fi
+
+        source "$kaku_fsh_plugin/fast-syntax-highlighting.plugin.zsh"
 
         # Override comment color: fsh default (fg=8) is invisible on dark backgrounds.
         typeset -gA FAST_HIGHLIGHT_STYLES
@@ -584,6 +607,11 @@ if ! (( ${+functions[_zsh_highlight]} )) && [[ -f "$KAKU_ZSH_DIR/plugins/fast-sy
         # Kaku's hyperlink hover underline into a confusing double line. Keep
         # the magenta color so a valid directory still reads as a path.
         FAST_HIGHLIGHT_STYLES[path-to-dir]='fg=magenta'
+
+        # Disable FSH git chroma: its ZLE hook runs git subprocesses synchronously
+        # on every keystroke while typing refs like "git checkout <branch>" (#647).
+        # General command/option/path highlighting remains active.
+        unset 'FAST_HIGHLIGHT[chroma-git]'
 
         # Remove this hook after first run
         precmd_functions=("${precmd_functions[@]:#fast_syntax_highlighting_defer}")
@@ -624,14 +652,22 @@ fi
 # has already moved to a fresh line before precmd. Powerlevel10k's instant
 # prompt still captures stdout at the first precmd (#561); that prompt stays
 # unmarked unless p10k emits its own marks (POWERLEVEL9K_TERM_SHELL_INTEGRATION).
+# D carries the exit status of a command that ran, for
+# "kaku cli get-text --last-command --json"; an empty Enter sends none.
 _kaku_semantic_precmd() {
+    local last_status="$?"
     (( ${+__p9k_instant_prompt_active} )) && return 0
     if [[ "${TERM_PROGRAM:-}" == "Kaku" || ( -n "${TMUX:-}" && -n "${KAKU_SESSION:-}" ) ]]; then
-        printf '\033]133;P;k=i\007'
+        if [[ "${_kaku_semantic_command_ran:-0}" == "1" ]]; then
+            printf '\033]133;D;%s\007' "$last_status"
+        fi
+        printf '\033]133;P;k=i;redraw=1\007'
     fi
+    _kaku_semantic_command_ran=0
     return 0
 }
 _kaku_semantic_preexec() {
+    _kaku_semantic_command_ran=1
     if [[ "${TERM_PROGRAM:-}" == "Kaku" || ( -n "${TMUX:-}" && -n "${KAKU_SESSION:-}" ) ]]; then
         printf '\033]133;C\007'
     fi
@@ -642,6 +678,13 @@ if [[ ${precmd_functions[(Ie)_kaku_semantic_precmd]} -eq 0 ]]; then
 fi
 if [[ ${preexec_functions[(Ie)_kaku_semantic_preexec]} -eq 0 ]]; then
     preexec_functions+=(_kaku_semantic_preexec)
+fi
+# Powerlevel10k's instant prompt draws the first prompt before any precmd,
+# so the hooks above cannot mark it, and a resize right after launch then
+# reflows its two-line prompt into stacked copies. p10k marks its own
+# prompts, instant prompt included, when asked; a value the user set wins.
+if [[ "${TERM_PROGRAM:-}" == "Kaku" || ( -n "${TMUX:-}" && -n "${KAKU_SESSION:-}" ) ]]; then
+    (( ${+POWERLEVEL9K_TERM_SHELL_INTEGRATION} )) || typeset -g POWERLEVEL9K_TERM_SHELL_INTEGRATION=true
 fi
 
 # Kaku AI fix hooks (error-only):
